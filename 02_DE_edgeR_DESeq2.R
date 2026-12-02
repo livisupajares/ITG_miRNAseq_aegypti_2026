@@ -4,6 +4,13 @@
 # Differential expression of miRNAs in Aedes aegypti: CHIKV-infected vs control
 # mosquitoes at 3 and 5 days post infection (dpi), tested with edgeR and DESeq2.
 #
+# Three questions (contrasts), all asked within extraction days, because RNA
+# was extracted exactly at 3 dpi and at 5 dpi (time point = extraction batch):
+#   1. CHIKV vs control at 3 dpi
+#   2. CHIKV vs control at 5 dpi
+#   3. Is the infection effect different at 5 dpi than at 3 dpi?
+#      (CHIKV5 - control5) - (CHIKV3 - control3)
+#
 # The script runs the whole analysis TWICE:
 #   1. main         : CHIKV mosquitoes confirmed infected by focus-forming assay
 #                     (ffa == TRUE in metadata.csv). K02, K03 and K08 are left out.
@@ -54,6 +61,9 @@ group_cols   <- c(control_3dpi = "#56B4E9", control_5dpi = "#0072B2",
                   CHIKV_3dpi   = "#E69F00", CHIKV_5dpi   = "#D55E00")
 group_labels <- c(control_3dpi = "Control, 3 dpi", control_5dpi = "Control, 5 dpi",
                   CHIKV_3dpi   = "CHIKV, 3 dpi",   CHIKV_5dpi   = "CHIKV, 5 dpi")
+panel_names  <- c(CHIKV_vs_control_3dpi = "CHIKV vs control, 3 dpi",
+                  CHIKV_vs_control_5dpi = "CHIKV vs control, 5 dpi",
+                  infection_effect_5dpi_vs_3dpi = "Infection effect, 5 dpi vs 3 dpi")
 call_levels  <- c("both", "edgeR only", "DESeq2 only", "neither")
 call_cols    <- c(both = "black", `edgeR only` = "#CC79A7",
                   `DESeq2 only` = "#009E73", neither = "grey80")
@@ -140,10 +150,20 @@ run_de <- function(run_name, keep_unconfirmed) {
   colnames(design) <- levels(m$group)
   y   <- estimateDisp(y, design)
   fit <- glmQLFit(y, design)
-  # Compare CHIKV with control within each time point
+  # Each time point is also its own extraction day (mosquitoes were extracted
+  # exactly 3 or 5 days post injection), so time point and extraction batch are
+  # the same thing. The contrasts are built so that the batch cancels out:
+  #   - CHIKV_vs_control_3dpi / _5dpi : infected vs control WITHIN one time point
+  #     (same extraction day), i.e. the infection effect at that time point.
+  #   - infection_effect_5dpi_vs_3dpi : does the infection effect differ between
+  #     the two time points? (CHIKV5 - control5) - (CHIKV3 - control3). Each half
+  #     is within one extraction day, so the batch difference still cancels.
+  # A direct 5 dpi vs 3 dpi comparison (e.g. CHIKV_5dpi - CHIKV_3dpi) is NOT
+  # made: it would mix the time effect with the extraction-day effect.
   contrasts <- makeContrasts(
     CHIKV_vs_control_3dpi = CHIKV_3dpi - control_3dpi,
     CHIKV_vs_control_5dpi = CHIKV_5dpi - control_5dpi,
+    infection_effect_5dpi_vs_3dpi = (CHIKV_5dpi - control_5dpi) - (CHIKV_3dpi - control_3dpi),
     levels = design)
   edger_res <- lapply(colnames(contrasts), function(cn) {
     tt <- topTags(glmQLFTest(fit, contrast = contrasts[, cn]), n = Inf, sort.by = "none")$table
@@ -156,12 +176,15 @@ run_de <- function(run_name, keep_unconfirmed) {
             file.path(tab_dir, "normalised_log2CPM_edgeR.csv"), row.names = FALSE)
 
   # 4.4 DESeq2: median-of-ratios normalisation, Wald test ------------------------
-  dds <- DESeqDataSetFromMatrix(countData = counts[keep, ], colData = m, design = ~ group)
+  # Same design as edgeR (one coefficient per group), so the same contrast
+  # vectors can be used in both methods.
+  dds <- DESeqDataSetFromMatrix(countData = counts[keep, ], colData = m, design = ~ 0 + group)
   dds <- suppressMessages(DESeq(dds))
   deseq_res <- lapply(colnames(contrasts), function(cn) {
-    lv <- sub("CHIKV_vs_control_", "", cn)
-    r <- results(dds, contrast = c("group", paste0("CHIKV_", lv), paste0("control_", lv)),
-                 alpha = fdr_cutoff)
+    cvec <- contrasts[, cn]
+    names(cvec) <- paste0("group", names(cvec))        # DESeq2 coefficient names
+    cvec <- cvec[resultsNames(dds)]                     # same order as the coefficients
+    r <- results(dds, contrast = unname(cvec), alpha = fdr_cutoff)
     data.frame(miRNA = rownames(r), baseMean = r$baseMean, log2FC_DESeq2 = r$log2FoldChange,
                pvalue_DESeq2 = r$pvalue, padj_DESeq2 = r$padj)
   })
@@ -180,7 +203,10 @@ run_de <- function(run_name, keep_unconfirmed) {
     x$call <- ifelse(x$sig_edgeR & x$sig_DESeq2 & x$same_direction, "both",
               ifelse(x$sig_edgeR, "edgeR only",
               ifelse(x$sig_DESeq2, "DESeq2 only", "neither")))
-    x$direction <- ifelse(x$logFC_edgeR > 0, "up in CHIKV", "down in CHIKV")
+    x$direction <- if (startsWith(cn, "infection_effect")) {
+      ifelse(x$logFC_edgeR > 0, "CHIKV effect more positive at 5 dpi",
+                                "CHIKV effect more positive at 3 dpi")
+    } else ifelse(x$logFC_edgeR > 0, "up in CHIKV", "down in CHIKV")
     x$contrast <- cn
     x <- x[order(x$FDR_edgeR), ]
     write.csv(x, file.path(tab_dir, paste0("DE_", cn, ".csv")), row.names = FALSE)
@@ -191,8 +217,7 @@ run_de <- function(run_name, keep_unconfirmed) {
   })
   de <- do.call(rbind, de)
   de$call <- factor(de$call, levels = call_levels)
-  de$panel <- ifelse(grepl("3dpi", de$contrast), "CHIKV vs control, 3 dpi",
-                                                 "CHIKV vs control, 5 dpi")
+  de$panel <- factor(panel_names[de$contrast], levels = panel_names)
   write.csv(de[de$call == "both", ], file.path(tab_dir, "significant_both_methods.csv"),
             row.names = FALSE)
 
@@ -249,20 +274,21 @@ run_de <- function(run_name, keep_unconfirmed) {
 
   # 5.4 Volcano plots (edgeR fold change and FDR, coloured by the combined call)
   top_lab <- do.call(rbind, lapply(split(de, de$contrast), function(x) {
-    s <- x[x$call == "both", ]; head(s[order(s$FDR_edgeR), ], 10) }))
+    s <- x[x$call == "both", ]; head(s[order(s$FDR_edgeR), ], 8) }))
   p_vol <- ggplot(de, aes(logFC_edgeR, -log10(FDR_edgeR))) +
     geom_hline(yintercept = -log10(fdr_cutoff), linetype = "dashed", colour = "grey50",
                linewidth = 0.3) +
     geom_point(aes(colour = call), size = 1.4) +
     geom_text_repel(data = top_lab, aes(label = sub("^aae-", "", miRNA)), size = 2.4,
                     max.overlaps = Inf, seed = 1, min.segment.length = 0) +
-    facet_wrap(~ panel) +
+    facet_wrap(~ panel, nrow = 1) +
     scale_colour_manual(values = call_cols, name = "Significant in", drop = FALSE) +
-    labs(x = "log2 fold change, CHIKV vs control (edgeR)", y = "-log10 FDR (edgeR)",
+    labs(x = "log2 fold change (edgeR); last panel: 5 dpi effect minus 3 dpi effect",
+         y = "-log10 FDR (edgeR)",
          title = paste0("miRNAs changed by CHIKV infection (dashed line: FDR = ", fdr_cutoff, ")"),
          caption = n_lab) +
     theme(legend.position = "top", plot.caption = element_text(size = 7, hjust = 0))
-  save_fig(p_vol, file.path(fig_dir, "04_volcano.png"), 7.2, 3.8)
+  save_fig(p_vol, file.path(fig_dir, "04_volcano.png"), 7.2, 4.6)
 
   # 5.5 Do edgeR and DESeq2 agree on the fold changes?
   rho <- vapply(split(de, de$panel), function(x)
@@ -273,7 +299,7 @@ run_de <- function(run_name, keep_unconfirmed) {
     geom_point(aes(colour = call), size = 1.4) +
     geom_text(data = rho_lab, aes(x = -Inf, y = Inf, label = lab), hjust = -0.05, vjust = 1.3,
               size = 2.6) +
-    facet_wrap(~ panel) +
+    facet_wrap(~ panel, nrow = 1) +
     scale_colour_manual(values = call_cols, name = "Significant in", drop = FALSE) +
     labs(x = "log2 fold change (edgeR)", y = "log2 fold change (DESeq2)",
          title = "edgeR and DESeq2 give nearly the same fold changes (dashed: identity)") +
@@ -314,7 +340,7 @@ run_de <- function(run_name, keep_unconfirmed) {
   p_calls <- ggplot(cs, aes(call, Freq, fill = call)) +
     geom_col(width = 0.7, show.legend = FALSE) +
     geom_text(aes(label = Freq), vjust = -0.4, size = 2.6) +
-    facet_wrap(~ panel) +
+    facet_wrap(~ panel, nrow = 1) +
     scale_fill_manual(values = call_cols) +
     scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
     labs(x = NULL, y = "miRNAs (FDR < 0.05)", title = "Overlap of edgeR and DESeq2 calls",
@@ -358,7 +384,7 @@ p_cmp <- ggplot(cp, aes(logFC_edgeR_main, logFC_edgeR_sensitivity)) +
   geom_text_repel(data = cp[cp$agreement == "both runs", ],
                   aes(label = sub("^aae-", "", miRNA)), size = 2.3, max.overlaps = Inf, seed = 1,
                   min.segment.length = 0, box.padding = 0.5, force = 3) +
-  facet_wrap(~ panel) +
+  facet_wrap(~ panel, nrow = 1) +
   scale_colour_manual(values = agree_cols, name = "Significant (both methods) in", drop = FALSE) +
   labs(x = "log2 fold change, main run (FFA-confirmed CHIKV only)",
        y = "log2 fold change, sensitivity run (all CHIKV)",
