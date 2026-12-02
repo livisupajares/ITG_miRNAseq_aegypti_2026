@@ -2,10 +2,11 @@
 
 This repository holds the differential-expression (DE) step of a small-RNA-seq
 study: how chikungunya virus (CHIKV) infection changes miRNA levels in
-*Ae. aegypti* mosquitoes at 3 and 5 days post infection (dpi). Each miRNA is
-tested with two methods, **edgeR** and **DESeq2**. The whole analysis is run
-twice, to check whether the results depend on three CHIKV mosquitoes whose
-infection was not confirmed.
+*Ae. aegypti* mosquitoes at 3 and 5 days post infection (dpi), and whether that
+change differs between the two time points. Each miRNA is tested with two
+methods, **edgeR** and **DESeq2**. The whole analysis is run twice, to check
+whether the results depend on three CHIKV mosquitoes whose infection was not
+confirmed.
 
 ## Contents
 
@@ -42,6 +43,29 @@ FDR cutoff (0.05) and the two runs.
 
 ZIKV has one mosquito per time point, so no statistical test is possible; it is
 left out of both runs.
+
+### Time point = extraction day
+
+RNA was extracted on the day of each time point: exactly 3 days and exactly 5
+days post injection. Each time point is therefore also its own extraction batch,
+and the two cannot be separated: any difference between all 3 dpi and all 5 dpi
+samples is part biology (time since infection) and part processing (extraction
+day). The data show such a difference: the 3 dpi libraries have 2-3 times more
+usable reads than the 5 dpi libraries (see "Library depth by time point").
+
+The analysis is designed around this. Every test compares samples **extracted
+on the same day**, or compares two such within-day differences, so the
+extraction-day effect cancels out:
+
+| Contrast | What it asks | Extraction day effect |
+|---|---|---|
+| `CHIKV_vs_control_3dpi` | Does infection change the miRNA at 3 dpi? | cancels (all 3 dpi) |
+| `CHIKV_vs_control_5dpi` | Does infection change the miRNA at 5 dpi? | cancels (all 5 dpi) |
+| `infection_effect_5dpi_vs_3dpi` | Is the infection effect different at 5 dpi than at 3 dpi? (CHIKV5 − control5) − (CHIKV3 − control3) | cancels (each half is within one day) |
+
+The script does **not** compare 5 dpi with 3 dpi directly (for example CHIKV
+5 dpi vs CHIKV 3 dpi): that comparison would mix the time effect with the
+extraction-day effect, and no analysis can separate them with this design.
 
 ## Where the counts come from
 
@@ -87,9 +111,11 @@ left out of both runs.
 5. **edgeR:** TMM normalisation, `estimateDisp`, then a quasi-likelihood F-test
    (`glmQLFit`, `glmQLFTest`) on a design with one coefficient per group.
 6. **DESeq2:** median-of-ratios normalisation and a Wald test, on the same
-   group design (`~ group`), with `alpha = 0.05`.
-7. **Two contrasts in each run:** CHIKV vs control at 3 dpi, and CHIKV vs
-   control at 5 dpi.
+   group design (`~ 0 + group`), with `alpha = 0.05`.
+7. **Three contrasts in each run** (see "Time point = extraction day"): CHIKV
+   vs control at 3 dpi, CHIKV vs control at 5 dpi, and the difference between
+   the two infection effects. Both methods use the same design (one
+   coefficient per group, `~ 0 + group`) and the same contrast vectors.
 8. **Combines the methods.** A miRNA is called **"both"** when edgeR FDR < 0.05,
    DESeq2 adjusted p < 0.05, and the two agree on the direction of change.
 9. **Compares the runs.** A miRNA is **robust** when it is "both" in the
@@ -104,7 +130,8 @@ results/
 │   │   ├── samples_used.csv                  # metadata + used / why left out
 │   │   ├── DE_CHIKV_vs_control_3dpi.csv      # every tested miRNA, both methods
 │   │   ├── DE_CHIKV_vs_control_5dpi.csv
-│   │   ├── significant_both_methods.csv      # "both" calls, both contrasts
+│   │   ├── DE_infection_effect_5dpi_vs_3dpi.csv  # does the effect differ by time point?
+│   │   ├── significant_both_methods.csv      # "both" calls, all three contrasts
 │   │   └── normalised_log2CPM_edgeR.csv      # TMM log2 CPM of tested miRNAs
 │   └── figures/
 │       ├── 01_library_sizes.png              # reads assigned to miRNAs per sample
@@ -131,7 +158,10 @@ Columns of `DE_*.csv`:
 | `sig_edgeR`, `sig_DESeq2`, `same_direction`, `call` | the combined call |
 | `direction` | up or down in CHIKV |
 
-Fold changes are log2(CHIKV / control).
+Fold changes are log2(CHIKV / control). In
+`DE_infection_effect_5dpi_vs_3dpi.csv` the "fold change" is the 5 dpi log2FC
+minus the 3 dpi log2FC: negative means the miRNA is lower in infected mosquitoes,
+relative to controls, at 5 dpi than at 3 dpi.
 
 ## Results (count table `miRNAs_expressed_all_samples_1796236028.csv`)
 
@@ -143,6 +173,8 @@ Fold changes are log2(CHIKV / control).
 | main | 5 dpi | 3 | 0 | 1 | 0.97 |
 | sensitivity | 3 dpi | 18 | 7 | 4 | 1.00 |
 | sensitivity | 5 dpi | 1 | 0 | 0 | 0.98 |
+| main | 5 dpi vs 3 dpi effect | 7 | 0 | 8 | 0.97 |
+| sensitivity | 5 dpi vs 3 dpi effect | 7 | 1 | 0 | 0.98 |
 
 ### Robust miRNAs ("both" in both runs)
 
@@ -166,6 +198,23 @@ log2FC and FDR are edgeR's, main run.
 | 3 dpi | aae-miR-2796-3p | −8.77 | 0.014 |
 | 3 dpi | aae-miR-317-5p | −9.71 | 0.014 |
 
+Infection effects that differ between time points (robust in both runs;
+log2FC is the difference, 5 dpi effect minus 3 dpi effect, edgeR, main run):
+
+| miRNA | Difference | FDR | Effect at 3 dpi | Effect at 5 dpi |
+|---|---|---|---|---|
+| aae-miR-10-5p | −6.41 | 1.2 × 10⁻⁶ | up (+3.41) | down (−3.00) |
+| aae-miR-10-3p | −7.31 | 0.0042 | not significant (+2.22) | down (−5.09) |
+| aae-miR-1174-3p | −2.37 | 0.028 | up (+3.35) | not significant (+0.98) |
+| aae-miR-184-3p | −2.25 | 0.028 | up (+2.15) | not significant (−0.11) |
+| aae-miR-2796-3p | +10.40 | 0.022 | down (−8.77) | not significant (+1.63) |
+
+The clearest result is aae-miR-10: both arms switch from up (or unchanged) at
+3 dpi to down at 5 dpi in infected mosquitoes. aae-miR-1174-3p and
+aae-miR-184-3p rise early and return to control levels by 5 dpi.
+aae-miR-2796-3p rests on very low counts in the CHIKV 3 dpi libraries (see
+the caveat below).
+
 At 5 dpi the main run also calls aae-miR-10-5p (down) and aae-miR-1175-3p
 (up), but the sensitivity run does not.
 
@@ -173,26 +222,36 @@ None of the six novel miRNAs is differentially expressed in either contrast or
 run. The lowest FDR among them was 0.12, for aae-miR-novel-4-5p and
 aae-miR-novel-6-3p at 3 dpi.
 
-### Caveat: the 3 dpi controls
+### Library depth by time point
 
-Treat the 3 dpi contrast as exploratory.
+All samples were sequenced to a similar total depth (4.7–24 million reads), but
+the share of usable reads differs by extraction day (`mapper.pl` and
+`quantifier.pl` logs):
 
-- **Library depth.** Controls C01–C05 have far more reads assigned to miRNAs
-  than the other samples (0.6–1.9 million vs 0.06–0.7 million; figure
-  `01_library_sizes.png`).
-- **PCA.** C01–C05 sit together on one side of PC1 (31 % of variance in the
-  main run, `02_PCA_DESeq2.png`).
+| Group | Reads mapped to the genome | Reads assigned to miRNAs |
+|---|---|---|
+| Control 3 dpi | 16–32 % | 3.3–7.8 % |
+| CHIKV 3 dpi | 17–19 % | 2.8–5.7 % |
+| Control 5 dpi | 5.5–10 % | 0.7–2.1 % |
+| CHIKV 5 dpi | 4.6–11.5 % | 1.2–3.3 % |
 
-So the 3 dpi comparison (C01–C05 vs K01, K04, K05) partly compares deep with
-shallow libraries. The strongest 3 dpi "decreases" (aae-miR-317-5p,
-aae-miR-2796-3p, aae-miR-12-3p, log2FC −8 to −10) are miRNAs counted in
-C01–C05 but at or near zero in the CHIKV 3 dpi libraries. That pattern is
-expected from a depth difference, not only from infection.
+The split follows the extraction day, not the virus. It does not bias the three
+contrasts, which compare samples within an extraction day (or differences
+within days), and TMM / median-of-ratios normalisation corrects for library
+size. Whether it comes from RNA quality, input amount or library preparation
+could be checked with the RNA integrity (RIN / Bioanalyzer) records and the
+read-length distributions in the FastQC reports.
 
-The 5 dpi contrast compares libraries of similar depth, so its result
-(aae-miR-10-3p down in CHIKV) is the more reliable one. Whether C01–C05 were
-extracted or sequenced as a separate batch should be checked in the lab
-records.
+### Caveat: miRNAs with near-zero counts
+
+Within 3 dpi, three controls (C01, C04, C05) have the deepest miRNA libraries
+(1.0–1.9 million reads, against 0.47–0.72 million for the CHIKV 3 dpi samples).
+The largest 3 dpi fold changes (aae-miR-317-5p, aae-miR-2796-3p, aae-miR-12-3p,
+log2FC −8 to −10) come from miRNAs with tens to thousands of reads in the
+controls and 0 reads in all three CHIKV 3 dpi samples. Such all-or-nothing
+patterns give very large, unstable fold changes; treat these miRNAs as
+candidates to confirm (for example by RT-qPCR) rather than as measured effect
+sizes. The same applies to aae-miR-2796-3p in the time-point comparison.
 
 ## Software
 
